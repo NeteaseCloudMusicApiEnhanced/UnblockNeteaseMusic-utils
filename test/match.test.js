@@ -3,11 +3,13 @@
 // Run with: npm run test:unit
 //
 // Network dependencies are stubbed through Module._load (axios,
-// @unblockneteasemusic/server, src/logger); the real YAML parser loads sources.yaml.
+// @unblockneteasemusic/server, src/logger); the real YAML parser loads a fixed
+// fixture so edits to the deployed sources.yaml do not change core test behavior.
 
 const { test, beforeEach, after } = require('node:test')
 const assert = require('node:assert')
 const Module = require('node:module')
+const { withSourceFixture } = require('./helpers/source-fixture')
 
 const TIMEOUT_MS = 150
 process.env.UNBLOCK_MODULE_TIMEOUT_MS = String(TIMEOUT_MS)
@@ -57,7 +59,7 @@ const {
   getUnblockModuleTimeoutMs,
   getAvailableModules,
   DEFAULT_MODULE_TIMEOUT_MS,
-} = require('../src/match')
+} = withSourceFixture(() => require('../src/match'))
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -72,15 +74,7 @@ const successResponse = (url) => ({
   data: { url, data: [{ url }] },
 })
 
-// URL fragment used by each axios module (unm is not axios based).
-const URL_HINTS = {
-  byfuns: 'byfuns.top',
-  ddyr: 'zddyr.top',
-  gdmusic: 'gdstudio',
-  msls: 'msls1441',
-  oi: 'oiapi.net',
-  qijieya: 'qijieya.cn',
-}
+const HTTP_SOURCES = ['alpha', 'beta', 'fallback', 'quality']
 
 function reset(handler = hang, unm = async () => null) {
   httpHandler = handler
@@ -88,8 +82,7 @@ function reset(handler = hang, unm = async () => null) {
   records.length = 0
 }
 
-const hasHint = (url, moduleName) =>
-  typeof URL_HINTS[moduleName] === 'string' && url.includes(URL_HINTS[moduleName])
+const isSource = (url, source) => new URL(url).pathname === `/${source}`
 
 beforeEach(() => {
   process.env.UNBLOCK_MODULE_TIMEOUT_MS = String(TIMEOUT_MS)
@@ -100,11 +93,14 @@ beforeEach(() => {
 // match-process-exit.test.js), so while a test awaits a source that hangs this file
 // has no ref'd handle left. When the event loop drains like that, the test runner of
 // Node < 24 cancels every still-pending test ("Promise resolution is still pending
-// but the event loop has already resolved"), which cancelled 9 of the 13 tests below
-// on Node 18/20/22. Keep one ref'd timer for the whole file, released in after().
+// but the event loop has already resolved"). Keep one ref'd timer for the whole
+// file on Node 18/20/22, released in after().
 // This only holds the loop open; each test is still bounded by its own `timeout`.
 const loopKeepAlive = setInterval(() => {}, 1000)
-after(() => clearInterval(loopKeepAlive))
+after(() => {
+  clearInterval(loopKeepAlive)
+  Module._load = originalLoad
+})
 
 // ---------------------------------------------------------------------------
 // timeout configuration
@@ -136,11 +132,11 @@ test('every axios request receives the configured timeout', { timeout: 5000 }, a
   process.env.UNBLOCK_MODULE_TIMEOUT_MS = '321'
   reset(() => Promise.resolve(successResponse('https://stub.example/song.mp3')))
 
-  for (const source of ['byfuns', 'ddyr', 'gdmusic', 'msls', 'oi', 'qijieya']) {
+  for (const source of HTTP_SOURCES) {
     records.length = 0
     const result = await matchID('1', source)
     assert.strictEqual(result.code, 200, `${source} should succeed`)
-    const requests = records.filter((record) => hasHint(record.url, source))
+    const requests = records.filter((record) => isSource(record.url, source))
     assert.ok(requests.length >= 1, `${source} should issue a request`)
     for (const request of requests) {
       assert.strictEqual(
@@ -154,39 +150,30 @@ test('every axios request receives the configured timeout', { timeout: 5000 }, a
 })
 
 test(
-  'msls/qijieya fallback requests also receive the configured timeout',
+  'fallback requests also receive the configured timeout',
   { timeout: 5000 },
   async () => {
     process.env.UNBLOCK_MODULE_TIMEOUT_MS = '321'
-    const calls = new Map()
-    reset((url) => {
-      const count = (calls.get(url) || 0) + 1
-      calls.set(url, count)
-      if (count === 1) return fail() // primary request fails -> fallback is used
-      // the msls/qijieya fallback expects a plain-text URL body
+    let calls = 0
+    reset(() => {
+      if (++calls === 1) return fail() // Primary rejection triggers the fallback.
       return Promise.resolve({ headers: {}, data: 'https://stub.example/fallback.mp3' })
     })
 
-    for (const source of ['msls', 'qijieya']) {
-      calls.clear()
-      records.length = 0
-      const result = await matchID('1', source)
-      assert.strictEqual(result.code, 200, `${source} fallback should succeed`)
-      const requests = records.filter((record) => hasHint(record.url, source))
-      assert.strictEqual(requests.length, 2, `${source} should retry exactly once`)
-      for (const request of requests) {
-        assert.strictEqual(request.config.timeout, 321)
-      }
+    const result = await matchID('1', 'fallback')
+    assert.strictEqual(result.code, 200, 'fallback should succeed')
+    assert.strictEqual(records.length, 2, 'should retry exactly once')
+    for (const request of records) {
+      assert.strictEqual(request.config.timeout, 321)
     }
   },
 )
 
-test('migrated quality mappings follow DISABLE_FLAC on every lookup', async () => {
+test('quality mappings follow DISABLE_FLAC on every lookup', async () => {
   const previous = process.env.DISABLE_FLAC
   const sources = {
-    byfuns: { parameter: 'level', lossless: 'lossless', standard: 'exhigh' },
-    ddyr: { parameter: 'quality', lossless: 'hires', standard: 'standard' },
-    gdmusic: { parameter: 'br', lossless: '999', standard: '320' },
+    alpha: { parameter: 'level', lossless: 'lossless', standard: 'exhigh' },
+    quality: { parameter: 'br', lossless: '999', standard: '320' },
   }
   try {
     for (const disabled of [undefined, 'false', 'true', 'TRUE']) {
@@ -214,7 +201,7 @@ test('primary and fallback share one deadline and abort signal', { timeout: 5000
   let calls = 0
   reset(() => ++calls === 1 ? delay(250).then(fail) : hang())
   const startedAt = Date.now()
-  const result = await matchID('1', 'msls')
+  const result = await matchID('1', 'fallback')
   const elapsed = Date.now() - startedAt
   assert.strictEqual(result.code, 500)
   assert.strictEqual(records.length, 2)
@@ -231,7 +218,7 @@ test('primary and fallback share one deadline and abort signal', { timeout: 5000
 test('a hanging module is cut off by the timeout', { timeout: 5000 }, async () => {
   reset(hang)
   const startedAt = Date.now()
-  const result = await matchID('1', 'byfuns')
+  const result = await matchID('1', 'alpha')
   const elapsed = Date.now() - startedAt
 
   assert.strictEqual(result.code, 500)
@@ -247,10 +234,10 @@ test(
   { timeout: 5000 },
   async () => {
     reset(hang)
-    const result = await matchID('1', 'byfuns')
+    const result = await matchID('1', 'alpha')
     assert.deepStrictEqual(result, {
       code: 500,
-      message: 'No available source found from byfuns',
+      message: 'No available source found from alpha',
       data: null,
     })
   },
@@ -325,7 +312,7 @@ test(
     const runnerUp = modules[1]
 
     reset((url) => {
-      if (hasHint(url, winner)) {
+      if (isSource(url, winner)) {
         return delay(60).then(() => successResponse('https://winner.example/song.mp3'))
       }
       return Promise.resolve(successResponse('https://runner-up.example/song.mp3'))
@@ -345,7 +332,7 @@ test(
 test('a hanging high-priority source yields to a ready lower source at its deadline',
   { timeout: 5000 }, async () => {
     const winner = getAvailableModules()[1]
-    reset((url) => hasHint(url, winner)
+    reset((url) => isSource(url, winner)
       ? Promise.resolve(successResponse('https://winner.example/song.mp3'))
       : hang(), hang)
     const startedAt = Date.now()
@@ -359,7 +346,7 @@ test('a hanging high-priority source yields to a ready lower source at its deadl
 test('aborts the in-flight losers once a source wins', { timeout: 5000 }, async () => {
   const winner = getAvailableModules()[0]
   reset((url) => {
-    if (hasHint(url, winner)) {
+    if (isSource(url, winner)) {
       return Promise.resolve(successResponse('https://winner.example/song.mp3'))
     }
     return hang()
@@ -368,7 +355,7 @@ test('aborts the in-flight losers once a source wins', { timeout: 5000 }, async 
   const result = await matchID('1')
   assert.strictEqual(result.data.source, winner)
 
-  const losers = records.filter((record) => !hasHint(record.url, winner))
+  const losers = records.filter((record) => !isSource(record.url, winner))
   assert.ok(losers.length > 0, 'there should be in-flight loser requests')
   for (const loser of losers) {
     assert.strictEqual(

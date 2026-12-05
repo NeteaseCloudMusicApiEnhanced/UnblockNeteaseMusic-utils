@@ -7,7 +7,7 @@
 - `npm run test:unit` is the CI check after dependency installation: the real YAML parser runs, external music requests are stubbed. CI uses Node 18, 20, 22, and 24.
 - One file: `node --test test/match.test.js`. One test: `node --test --test-name-pattern="returns the first successful source" test/match.test.js` (runner options precede the file).
 - `npm test` runs `test.js`, a live `unm` smoke check for song `557583842`, without assertions or `.env` loading.
-- Unit tests stub dependencies via `Module._load`. Provider additions/renames may require updating `URL_HINTS` and source lists in `test/match.test.js`, plus the `byfuns` winner stub in `test/match-process-exit.test.js`.
+- Matcher and process-exit tests load `test/fixtures/sources.yaml` via `test/helpers/source-fixture.js`; keep them independent of deployed source names. Registry/API tests validate the actual YAML and JS source list.
 - Preserve the test-only `loopKeepAlive` timer in `test/match.test.js`: production deadline timers are unref'd, and hanging-source tests otherwise get cancelled on Node 18/20/22.
 
 ## Runtime boundaries

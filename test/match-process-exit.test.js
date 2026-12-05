@@ -13,18 +13,20 @@ const assert = require('node:assert')
 const { spawnSync } = require('node:child_process')
 
 const MATCH_PATH = require.resolve('../src/match.js')
+const FIXTURE_PATH = require.resolve('./helpers/source-fixture')
 const TIMEOUT_MS = 1500
 
 const childScript = `
 const Module = require('module')
+const { withSourceFixture } = require(${JSON.stringify(FIXTURE_PATH)})
 process.env.UNBLOCK_MODULE_TIMEOUT_MS = '${TIMEOUT_MS}'
 
 const originalLoad = Module._load
 const axiosStub = {
   get(url) {
-    if (url.includes('byfuns.top')) {
+    if (new URL(url).pathname === '/alpha') {
       return Promise.resolve({
-        headers: { location: 'https://byfuns.example/song.mp3' },
+        headers: { location: 'https://fixture.example/song.mp3' },
         data: '',
       })
     }
@@ -37,7 +39,7 @@ Module._load = function (request, parent, isMain) {
   return originalLoad.call(this, request, parent, isMain)
 }
 
-const { matchID } = require(${JSON.stringify(MATCH_PATH)})
+const { matchID } = withSourceFixture(() => require(${JSON.stringify(MATCH_PATH)}))
 const startedAt = Date.now()
 matchID('1').then((result) => {
   process.stdout.write(
@@ -64,9 +66,11 @@ test('abandoned module timers do not keep the process alive', { timeout: 15000 }
     `child exited with status ${child.status}: ${child.stderr || child.error}`,
   )
 
+  assert.ok(child.stdout.trim(),
+    `child exited before the lookup returned: ${child.stderr || '(no stderr)'}`)
   const output = JSON.parse(child.stdout)
   assert.strictEqual(output.code, 200)
-  assert.strictEqual(output.source, 'byfuns')
+  assert.strictEqual(output.source, 'alpha')
   assert.ok(output.elapsed < 500, `match should return quickly, took ${output.elapsed}ms`)
   assert.ok(
     wallTime < TIMEOUT_MS,

@@ -1,0 +1,18 @@
+# Fixed test providers, intentionally out of priority order. No live services.
+quality:
+  url: https://fixtures.example/quality?id={id}&br={quality}
+  quality:
+    lossless: 999
+    standard: 320
+
+fallback:
+  url: https://fixtures.example/fallback?id={id}
+  fallback: true
+
+beta: https://fixtures.example/beta?id={id}
+
+alpha:
+  url: https://fixtures.example/alpha?id={id}&level={quality}
+  quality:
+    lossless: lossless
+    standard: exhigh
