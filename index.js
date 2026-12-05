@@ -1,15 +1,13 @@
 #!/usr/bin/env node
 
-// Load .env BEFORE requiring anything that may read process.env at module load
-// time (e.g. UNBLOCK_MODULE_TIMEOUT_MS in src/match.js, DISABLE_FLAC in the
-// modules). The timeout is also read lazily on every call, but doing this first
-// keeps CLI/`.env` behavior identical to the documented configuration.
+// Load .env before the source registry and custom modules. HTTP source quality
+// and timeout settings are also read lazily for direct library consumers.
 require('dotenv').config();
 
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const { matchID } = require('./src/match');
+const { matchID, getAvailableModules } = require('./src/match');
 const logger = require('./src/logger');
 
 // 读取package.json获取版本号
@@ -26,28 +24,12 @@ app.use(express.static('public'));
 
 // 内部API路由
 app.get('/inner/modules', (req, res) => {
-  try {
-    const modulesPath = path.join(__dirname, 'modules');
-    const files = fs.readdirSync(modulesPath);
-    const modules = files
-      .filter(file => file.endsWith('.js'))
-      .map(file => file.replace('.js', ''));
-    
-    res.json({
-      code: 200,
-      data: {
-        modules: modules
-      }
-    });
-  } catch (error) {
-    res.json({
-      code: 500,
-      data: {
-        modules: []
-      },
-      message: error.message
-    });
-  }
+  res.json({
+    code: 200,
+    data: {
+      modules: getAvailableModules()
+    }
+  });
 });
 
 app.get('/inner/version', (req, res) => {

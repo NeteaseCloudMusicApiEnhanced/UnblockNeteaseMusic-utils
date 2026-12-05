@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const axios = require('axios');
 const logger = require('./logger');
+const { loadHttpSources } = require('./http-source');
 
 const DEFAULT_MODULE_TIMEOUT_MS = 5000;
 const MIN_MODULE_TIMEOUT_MS = 100;
@@ -40,23 +40,22 @@ function getUnblockModuleTimeoutMs() {
  */
 const UNBLOCK_MODULE_TIMEOUT_MS = getUnblockModuleTimeoutMs();
 
-// 获取modules目录下的所有模块
+// Discover YAML HTTP sources and custom JS modules once at startup.
 const modulesDir = path.join(__dirname, '../modules');
-let availableModules = [];
-
-// 缓存已加载的模块
-const moduleCache = {};
-
-// 动态加载modules目录下的所有js模块
-if (fs.existsSync(modulesDir)) {
-  const files = fs.readdirSync(modulesDir);
-  availableModules = files
-    .filter(file => file.endsWith('.js'))
-    .map(file => file.replace('.js', ''));
+const moduleCache = loadHttpSources(path.join(__dirname, '../sources.yaml'), getUnblockModuleTimeoutMs);
+const customModules = fs.existsSync(modulesDir)
+  ? fs.readdirSync(modulesDir).filter(file => file.endsWith('.js')).map(file => file.slice(0, -3))
+  : [];
+for (const name of customModules) {
+  if (moduleCache.has(name)) {
+    throw new Error(`Source "${name}" is defined in both sources.yaml and modules/${name}.js`);
+  }
 }
+// Keep the existing providers' priority, independent of YAML key order.
+const availableModules = [...moduleCache.keys(), ...customModules].sort();
 
 /**
- * 返回可加载的模块名（按目录/优先级顺序，副本）
+ * 返回可加载的模块名（按名称/优先级顺序，副本）
  * @returns {string[]}
  */
 function getAvailableModules() {
@@ -70,8 +69,8 @@ function getAvailableModules() {
  */
 function loadModule(moduleName) {
   // 如果已经缓存，直接返回
-  if (moduleCache[moduleName]) {
-    return moduleCache[moduleName];
+  if (moduleCache.has(moduleName)) {
+    return moduleCache.get(moduleName);
   }
 
   const modulePath = path.join(__dirname, `../modules/${moduleName}.js`);
@@ -106,7 +105,7 @@ function loadModule(moduleName) {
     }
     // 缓存提取的函数
     if (moduleFunc) {
-      moduleCache[moduleName] = moduleFunc;
+      moduleCache.set(moduleName, moduleFunc);
       return moduleFunc;
     }
     logger.error(`Module ${moduleName} does not export a valid function`);
@@ -183,7 +182,7 @@ async function matchID(id, source = null) {
 
   // 如果指定了特定音源
   if (source) {
-    // Only allow names discovered in modules/ (also prevents path traversal
+    // Only allow registered YAML/JS source names (also prevents path traversal
     // such as `source=../index`).
     if (!availableModules.includes(source)) {
       return {
@@ -228,7 +227,7 @@ async function matchID(id, source = null) {
   }
 
   // Start every module at the same time (at most one HTTP request per module),
-  // then return the first successful URL in the original directory (priority)
+  // then return the first successful URL in source-name (priority)
   // order. A slow source still occupies the priority slot, but the total lookup
   // latency is bounded by the per-module timeout instead of the sum of all
   // module latencies. Losers are aborted as soon as a winner is chosen.

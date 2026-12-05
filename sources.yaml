@@ -1,0 +1,24 @@
+# 普通音源只需一行：名称: https://example.com/music?id={id}
+# 默认识别重定向、纯文本链接，以及 url / data.url / data[0].url。
+# 特殊响应可用 result 指定正文中的路径，例如 payload.music.url。
+# 音源按名称排序决定优先级；修改后重启服务（npm run dev 会自动重启）。
+
+ddyr:
+  url: https://yy.zddyr.top/lx/api/?source=netease&songmid={id}&quality={quality}
+  quality:
+    lossless: hires
+    standard: standard
+
+gdmusic:
+  url: https://music-api.gdstudio.xyz/api.php?types=url&source=netease&id={id}&br={quality}
+  quality:
+    lossless: 999
+    standard: 320
+
+msls:
+  url: https://api.msls1441.com/?type=url&id={id}
+  fallback: true # 请求异常时，重试一次并跟随重定向。
+
+qijieya:
+  url: https://api.qijieya.cn/meting/?type=url&id={id}
+  fallback: true

@@ -2,8 +2,8 @@
 //
 // Run with: npm run test:unit
 //
-// Everything is stubbed through Module._load (axios, @unblockneteasemusic/server,
-// src/logger), so the tests never touch the network and do not need node_modules.
+// Network dependencies are stubbed through Module._load (axios,
+// @unblockneteasemusic/server, src/logger); the real YAML parser loads sources.yaml.
 
 const { test, beforeEach, after } = require('node:test')
 const assert = require('node:assert')
@@ -181,6 +181,49 @@ test(
   },
 )
 
+test('migrated quality mappings follow DISABLE_FLAC on every lookup', async () => {
+  const previous = process.env.DISABLE_FLAC
+  const sources = {
+    byfuns: { parameter: 'level', lossless: 'lossless', standard: 'exhigh' },
+    ddyr: { parameter: 'quality', lossless: 'hires', standard: 'standard' },
+    gdmusic: { parameter: 'br', lossless: '999', standard: '320' },
+  }
+  try {
+    for (const disabled of [undefined, 'false', 'true', 'TRUE']) {
+      if (disabled === undefined) delete process.env.DISABLE_FLAC
+      else process.env.DISABLE_FLAC = disabled
+      reset(() => Promise.resolve(successResponse('https://stub.example/song.mp3')))
+      for (const [source, config] of Object.entries(sources)) {
+        records.length = 0
+        assert.strictEqual((await matchID('1', source)).code, 200)
+        assert.strictEqual(
+          new URL(records[0].url).searchParams.get(config.parameter),
+          disabled === 'true' ? config.standard : config.lossless,
+        )
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.DISABLE_FLAC
+    else process.env.DISABLE_FLAC = previous
+  }
+})
+
+test('primary and fallback share one deadline and abort signal', { timeout: 5000 }, async () => {
+  const budget = 400
+  process.env.UNBLOCK_MODULE_TIMEOUT_MS = String(budget)
+  let calls = 0
+  reset(() => ++calls === 1 ? delay(250).then(fail) : hang())
+  const startedAt = Date.now()
+  const result = await matchID('1', 'msls')
+  const elapsed = Date.now() - startedAt
+  assert.strictEqual(result.code, 500)
+  assert.strictEqual(records.length, 2)
+  assert.strictEqual(records[0].config.signal, records[1].config.signal)
+  assert.strictEqual(records[1].config.signal.aborted, true)
+  assert.ok(elapsed >= budget - 25 && elapsed < 600,
+    `fallback should share the ${budget}ms deadline, took ${elapsed}ms`)
+})
+
 // ---------------------------------------------------------------------------
 // timeout / failure behaviour
 // ---------------------------------------------------------------------------
@@ -256,10 +299,10 @@ test(
 // ---------------------------------------------------------------------------
 
 test(
-  'returns the first successful module in directory (priority) order',
+  'returns the first successful source in name (priority) order',
   { timeout: 5000 },
   async () => {
-    // every module succeeds instantly: the directory-order first one must win
+    // Every source succeeds instantly: the first registered priority must win.
     reset(
       () => Promise.resolve(successResponse('https://stub.example/song.mp3')),
       async () => ({ url: 'https://unm.example/song.mp3' }),
@@ -298,6 +341,20 @@ test(
     assert.ok(elapsed >= 50, `should wait for the higher-priority source, took ${elapsed}ms`)
   },
 )
+
+test('a hanging high-priority source yields to a ready lower source at its deadline',
+  { timeout: 5000 }, async () => {
+    const winner = getAvailableModules()[1]
+    reset((url) => hasHint(url, winner)
+      ? Promise.resolve(successResponse('https://winner.example/song.mp3'))
+      : hang(), hang)
+    const startedAt = Date.now()
+    const result = await matchID('1')
+    const elapsed = Date.now() - startedAt
+    assert.strictEqual(result.data.source, winner)
+    assert.ok(elapsed >= TIMEOUT_MS - 25 && elapsed < TIMEOUT_MS * 3,
+      `should wait only for the priority source's deadline, took ${elapsed}ms`)
+  })
 
 test('aborts the in-flight losers once a source wins', { timeout: 5000 }, async () => {
   const winner = getAvailableModules()[0]
